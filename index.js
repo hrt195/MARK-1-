@@ -209,7 +209,7 @@ function welcomeMessage(guild, userId, saved) {
       .map(([name, label]) => `• ${label} <#${saved.channels[name]}>`),
   ];
   const embed = new EmbedBuilder()
-    .setColor(0x00ff00)
+    .setColor(0x14305c)
     .setDescription(`>>> \`\`\`\n${padding}${title}\n\`\`\`\n**${lines.join('\n')}**`)
     .setImage(saved.image);
   return { content: `<@${userId}>!`, embeds: [embed], allowedMentions: { users: [userId] } };
