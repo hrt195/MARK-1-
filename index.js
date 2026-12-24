@@ -1,6 +1,7 @@
 const {
   Client, Events, GatewayIntentBits, SlashCommandBuilder,
   PermissionFlagsBits, MessageFlags, EmbedBuilder,
+  ActionRowBuilder, ButtonBuilder, ButtonStyle, ChannelType,
 } = require('discord.js');
 const fs = require('fs');
 const path = require('path');
@@ -51,6 +52,15 @@ const commands = [
     .addStringOption(reasonOption),
   command('clearwarns', "Clear all of a member's warnings", PermissionFlagsBits.ModerateMembers, 'Member'),
   command('warnlist', "Show a member's warnings", PermissionFlagsBits.ModerateMembers, 'Member'),
+  new SlashCommandBuilder()
+    .setName('ticket')
+    .setDescription('Send a ticket panel')
+    .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild)
+    .addStringOption(o => o.setName('text').setDescription('Panel text (use \\n for a new line)').setRequired(true).setMaxLength(2000))
+    .addStringOption(o => o.setName('gif').setDescription('Direct GIF or image link').setRequired(true))
+    .addChannelOption(o => o.setName('channel').setDescription('Channel for the panel').setRequired(true)
+      .addChannelTypes(ChannelType.GuildText, ChannelType.GuildAnnouncement))
+    .addRoleOption(o => o.setName('staff').setDescription('Role that can see and answer tickets')),
 ];
 
 async function register(guild) {
@@ -67,16 +77,19 @@ client.once(Events.ClientReady, async () => {
 });
 client.on(Events.GuildCreate, register);
 
-async function sendWebhook(channel, payload) {
+// Without a name, messages go out as MARK-1; with a guild, as the server itself.
+async function sendWebhook(channel, payload, guild) {
   const isThread = channel.isThread();
   const target = isThread ? channel.parent : channel;
   const hooks = await target.fetchWebhooks();
   const hook = hooks.find(h => h.owner?.id === client.user.id && h.token)
     ?? await target.createWebhook({ name: 'MARK-1' });
+  // Discord rejects webhook names containing "discord" or "clyde".
+  const serverName = guild?.name.replace(/discord|clyde/gi, '***').slice(0, 80);
   await hook.send({
     ...payload,
-    username: 'MARK-1',
-    avatarURL: client.user.displayAvatarURL(),
+    username: serverName ?? 'MARK-1',
+    avatarURL: guild ? guild.iconURL({ extension: 'png', size: 256 }) ?? undefined : client.user.displayAvatarURL(),
     threadId: isThread ? channel.id : undefined,
   });
 }
@@ -112,13 +125,131 @@ async function announce(interaction, { color, title, user, fields = [], done }) 
   await interaction.editReply(done);
 }
 
+const button = (id, label, emoji, style) => new ActionRowBuilder().addComponents(
+  new ButtonBuilder().setCustomId(id).setLabel(label).setEmoji(emoji).setStyle(style));
+
+function isImageLink(link) {
+  try {
+    const url = new URL(link);
+    return ['http:', 'https:'].includes(url.protocol) && /\.(gif|png|jpe?g|webp)$/i.test(url.pathname);
+  } catch {
+    return false;
+  }
+}
+
+async function sendPanel(interaction) {
+  if (!interaction.memberPermissions.has(PermissionFlagsBits.ManageGuild))
+    return interaction.editReply("You don't have permission to use this command.");
+
+  const text = interaction.options.getString('text', true).replaceAll('\\n', '\n');
+  const gif = interaction.options.getString('gif', true).trim();
+  const channel = interaction.options.getChannel('channel', true);
+  const staff = interaction.options.getRole('staff');
+  if (!isImageLink(gif))
+    return interaction.editReply('That is not a direct image link. It has to end with .gif, .png, .jpg or .webp (before any "?").');
+
+  const embed = new EmbedBuilder().setColor(0x5865f2).setDescription(text).setImage(gif);
+  try {
+    await sendWebhook(channel, {
+      embeds: [embed],
+      components: [button(`ticket_open:${staff?.id ?? ''}`, 'Open Ticket', '🎫', ButtonStyle.Primary)],
+      allowedMentions: { parse: [] },
+    }, interaction.guild);
+  } catch (err) {
+    console.error('ticket panel:', err.message);
+    return interaction.editReply('I could not send the panel. Give me View Channel and Manage Webhooks in that channel.');
+  }
+  await interaction.editReply(`Ticket panel sent to <#${channel.id}> ✅`);
+}
+
+const opening = new Set(); // stops a double click from creating two tickets
+
+async function openTicket(interaction, staffId) {
+  const { guild, user } = interaction;
+  const topic = `ticket:${user.id}`;
+  const key = `${guild.id}:${user.id}`;
+  if (opening.has(key)) return interaction.editReply('Your ticket is being created.');
+  opening.add(key);
+  try {
+    const existing = guild.channels.cache.find(c => c.topic === topic);
+    if (existing) return interaction.editReply(`You already have a ticket: <#${existing.id}>`);
+
+    const allow = [
+      PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages,
+      PermissionFlagsBits.ReadMessageHistory, PermissionFlagsBits.AttachFiles,
+    ];
+    const staff = staffId ? guild.roles.cache.get(staffId) : null;
+    let channel;
+    try {
+      channel = await guild.channels.create({
+        name: `ticket-${user.username}`,
+        type: ChannelType.GuildText,
+        parent: interaction.channel.parentId,
+        topic,
+        permissionOverwrites: [
+          { id: guild.id, deny: [PermissionFlagsBits.ViewChannel] },
+          { id: user.id, allow },
+          { id: client.user.id, allow },
+          ...(staff ? [{ id: staff.id, allow }] : []),
+        ],
+      });
+    } catch (err) {
+      console.error('ticket channel:', err.message);
+      return interaction.editReply("I couldn't create the ticket. An admin needs to give me the Manage Channels permission.");
+    }
+
+    const message = {
+      content: `<@${user.id}>${staff ? ` <@&${staff.id}>` : ''} Welcome! Tell us how we can help.`,
+      components: [button(`ticket_close:${staff?.id ?? ''}`, 'Close Ticket', '🔒', ButtonStyle.Danger)],
+      allowedMentions: { users: [user.id], roles: staff ? [staff.id] : [] },
+    };
+    try {
+      await sendWebhook(channel, message, guild);
+    } catch (err) {
+      console.error('ticket message:', err.message);
+      await channel.send(message);
+    }
+    await interaction.editReply(`Your ticket is ready: <#${channel.id}>`);
+  } finally {
+    opening.delete(key);
+  }
+}
+
+async function closeTicket(interaction, staffId) {
+  const { channel, user, member } = interaction;
+  if (!channel.topic?.startsWith('ticket:')) return interaction.editReply('This is not a ticket channel.');
+  const allowed = channel.topic === `ticket:${user.id}`
+    || interaction.memberPermissions.has(PermissionFlagsBits.ManageChannels)
+    || (staffId && member.roles.cache.has(staffId));
+  if (!allowed) return interaction.editReply("You can't close this ticket.");
+
+  await interaction.editReply('Closing the ticket...');
+  await channel.delete(`Ticket closed by ${user.tag}`);
+}
+
 client.on(Events.InteractionCreate, async interaction => {
-  if (!interaction.isChatInputCommand() || !Object.hasOwn(PERMISSIONS, interaction.commandName)) return;
+  if (!interaction.isButton() || !interaction.inCachedGuild()) return;
+  const [action, staffId] = interaction.customId.split(':');
+  const run = { ticket_open: openTicket, ticket_close: closeTicket }[action];
+  if (!run) return;
+
+  try {
+    await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+    await run(interaction, staffId);
+  } catch (err) {
+    console.error(err);
+    if (interaction.deferred) await interaction.editReply('Something went wrong.').catch(() => {});
+  }
+});
+
+client.on(Events.InteractionCreate, async interaction => {
+  if (!interaction.isChatInputCommand() || interaction.commandName !== 'ticket' && !Object.hasOwn(PERMISSIONS, interaction.commandName)) return;
   if (!interaction.inCachedGuild()) return;
 
   try {
     await interaction.deferReply({ flags: MessageFlags.Ephemeral });
     const { commandName: name, guild, member: moderator } = interaction;
+    if (name === 'ticket') return await sendPanel(interaction);
     const user = interaction.options.getUser('user', true);
     const reason = interaction.options.getString('reason') ?? 'No reason provided';
     const auditReason = `${interaction.user.tag}: ${reason}`;
