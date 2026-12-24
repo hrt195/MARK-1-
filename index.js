@@ -2,6 +2,7 @@ const {
   Client, Events, GatewayIntentBits, SlashCommandBuilder,
   PermissionFlagsBits, MessageFlags, EmbedBuilder,
   ActionRowBuilder, ButtonBuilder, ButtonStyle, ChannelType,
+  IntentsBitField, REST, Routes,
 } = require('discord.js');
 const fs = require('fs');
 const path = require('path');
@@ -28,6 +29,24 @@ const WARNS_FILE = path.join(__dirname, 'warns.json');
 const WELCOME_FILE = path.join(__dirname, 'welcome.json');
 const warns = loadJson(WARNS_FILE);
 const welcomes = loadJson(WELCOME_FILE);
+
+// The lines of the welcome message; each one is a channel picked in /welcome-setup.
+const WELCOME_LINES = [
+  ['announcement', 'Check This'],
+  ['chat', 'Chat Here'],
+  ['ticket', 'Ticket'],
+  ['tag', 'Put the tag'],
+  ['rules', "Don't forget to read the rules here"],
+];
+
+const welcomeSetup = new SlashCommandBuilder()
+  .setName('welcome-setup')
+  .setDescription('Set up the welcome message')
+  .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild)
+  .addStringOption(o => o.setName('text').setDescription('Title, e.g. Welcome To Valtryx').setRequired(true).setMaxLength(60))
+  .addStringOption(o => o.setName('image').setDescription('Direct image or GIF link').setRequired(true));
+for (const [name] of WELCOME_LINES)
+  welcomeSetup.addChannelOption(o => o.setName(name).setDescription(`The ${name} channel`));
 
 function command(name, description, permission, userDescription) {
   return new SlashCommandBuilder()
@@ -67,15 +86,15 @@ const commands = [
     .addChannelOption(o => o.setName('channel').setDescription('Channel for the panel').setRequired(true)
       .addChannelTypes(ChannelType.GuildText, ChannelType.GuildAnnouncement))
     .addRoleOption(o => o.setName('staff').setDescription('Role that can see and answer tickets')),
+  welcomeSetup,
   new SlashCommandBuilder()
-    .setName('welcome-setup')
-    .setDescription('Save the welcome message')
+    .setName('change-welcome')
+    .setDescription('Change the welcome title')
     .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild)
-    .addStringOption(o => o.setName('text').setDescription('Welcome text (use \\n for a new line)').setRequired(true).setMaxLength(2000))
-    .addStringOption(o => o.setName('image').setDescription('Direct image or GIF link').setRequired(true)),
+    .addStringOption(o => o.setName('text').setDescription('New title').setRequired(true).setMaxLength(60)),
   new SlashCommandBuilder()
     .setName('welcome')
-    .setDescription('Send the saved welcome message')
+    .setDescription('Choose the welcome channel and send a preview')
     .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild)
     .addChannelOption(o => o.setName('channel').setDescription('Channel to send it to').setRequired(true)
       .addChannelTypes(ChannelType.GuildText, ChannelType.GuildAnnouncement)),
@@ -180,18 +199,51 @@ async function sendPanel(interaction) {
   await interaction.editReply(`Ticket panel sent to <#${channel.id}> ✅`);
 }
 
+function welcomeMessage(guild, userId, saved) {
+  // Spaces center the title inside the box.
+  const title = saved.text.replaceAll('`', "'");
+  const padding = ' '.repeat(Math.max(0, Math.floor((32 - title.length) / 2)));
+  const lines = [
+    `• You <@${userId}>!`,
+    ...WELCOME_LINES.filter(([name]) => saved.channels?.[name])
+      .map(([name, label]) => `• ${label} <#${saved.channels[name]}>`),
+  ];
+  const embed = new EmbedBuilder()
+    .setColor(0x00ff00)
+    .setDescription(`>>> \`\`\`\n${padding}${title}\n\`\`\`\n**${lines.join('\n')}**`)
+    .setImage(saved.image);
+  return { content: `<@${userId}>!`, embeds: [embed], allowedMentions: { users: [userId] } };
+}
+
 async function setupWelcome(interaction) {
   if (!interaction.memberPermissions.has(PermissionFlagsBits.ManageGuild))
     return interaction.editReply("You don't have permission to use this command.");
 
-  const text = interaction.options.getString('text', true).replaceAll('\\n', '\n');
+  const text = interaction.options.getString('text', true);
   const image = interaction.options.getString('image', true).trim();
   if (!isImageLink(image))
     return interaction.editReply('That is not a direct image link. It has to end with .gif, .png, .jpg or .webp (before any "?").');
 
-  welcomes[interaction.guild.id] = { text, image };
+  const old = welcomes[interaction.guild.id];
+  const channels = { ...old?.channels };
+  for (const [name] of WELCOME_LINES) {
+    const channel = interaction.options.getChannel(name);
+    if (channel) channels[name] = channel.id;
+  }
+  welcomes[interaction.guild.id] = { ...old, text, image, channels };
   saveJson(WELCOME_FILE, welcomes);
-  await interaction.editReply('Welcome message saved ✅ Use /welcome to send it.');
+  await interaction.editReply('Welcome message saved ✅ Now use /welcome to choose the channel.');
+}
+
+async function changeWelcome(interaction) {
+  if (!interaction.memberPermissions.has(PermissionFlagsBits.ManageGuild))
+    return interaction.editReply("You don't have permission to use this command.");
+
+  const saved = welcomes[interaction.guild.id];
+  if (!saved) return interaction.editReply('Set the message first with /welcome-setup.');
+  saved.text = interaction.options.getString('text', true);
+  saveJson(WELCOME_FILE, welcomes);
+  await interaction.editReply('Welcome title changed ✅');
 }
 
 async function sendWelcome(interaction) {
@@ -202,15 +254,30 @@ async function sendWelcome(interaction) {
   if (!saved) return interaction.editReply('Set the message first with /welcome-setup.');
 
   const channel = interaction.options.getChannel('channel', true);
-  const embed = new EmbedBuilder().setColor(0x57f287).setDescription(saved.text).setImage(saved.image);
   try {
-    await sendWebhook(channel, { embeds: [embed], allowedMentions: { parse: [] } }, interaction.guild);
+    await sendWebhook(channel, welcomeMessage(interaction.guild, interaction.user.id, saved), interaction.guild);
   } catch (err) {
     console.error('welcome:', err.message);
     return interaction.editReply('I could not send it. Give me View Channel and Manage Webhooks in that channel.');
   }
-  await interaction.editReply(`Welcome message sent to <#${channel.id}> ✅`);
+  saved.channelId = channel.id;
+  saveJson(WELCOME_FILE, welcomes);
+  const automatic = client.options.intents?.has(GatewayIntentBits.GuildMembers)
+    ? 'New members will be welcomed there automatically.'
+    : 'To welcome new members automatically, turn on Server Members Intent in the Developer Portal and restart me.';
+  await interaction.editReply(`Preview sent to <#${channel.id}> ✅ ${automatic}`);
 }
+
+client.on(Events.GuildMemberAdd, async member => {
+  const saved = welcomes[member.guild.id];
+  if (!saved?.channelId) return;
+  try {
+    const channel = await member.guild.channels.fetch(saved.channelId);
+    await sendWebhook(channel, welcomeMessage(member.guild, member.id, saved), member.guild);
+  } catch (err) {
+    console.error('welcome:', err.message);
+  }
+});
 
 const opening = new Set(); // stops a double click from creating two tickets
 
@@ -293,7 +360,7 @@ client.on(Events.InteractionCreate, async interaction => {
 });
 
 client.on(Events.InteractionCreate, async interaction => {
-  if (!interaction.isChatInputCommand() || !['ticket', 'welcome-setup', 'welcome'].includes(interaction.commandName) &&
+  if (!interaction.isChatInputCommand() || !['ticket', 'welcome-setup', 'change-welcome', 'welcome'].includes(interaction.commandName) &&
       !Object.hasOwn(PERMISSIONS, interaction.commandName)) return;
   if (!interaction.inCachedGuild()) return;
 
@@ -302,6 +369,7 @@ client.on(Events.InteractionCreate, async interaction => {
     const { commandName: name, guild, member: moderator } = interaction;
     if (name === 'ticket') return await sendPanel(interaction);
     if (name === 'welcome-setup') return await setupWelcome(interaction);
+    if (name === 'change-welcome') return await changeWelcome(interaction);
     if (name === 'welcome') return await sendWelcome(interaction);
     const user = interaction.options.getUser('user', true);
     const reason = interaction.options.getString('reason') ?? 'No reason provided';
@@ -391,4 +459,18 @@ if (!process.env.DISCORD_TOKEN) {
   console.error('Set DISCORD_TOKEN in your hosting environment variables.');
   process.exit(1);
 }
-client.login(process.env.DISCORD_TOKEN);
+// Asking for the members intent while it is off in the Developer Portal would
+// stop the whole bot from logging in, so check first.
+async function start() {
+  try {
+    const app = await new REST().setToken(process.env.DISCORD_TOKEN).get(Routes.currentApplication());
+    if (app.flags & ((1 << 14) | (1 << 15)))
+      client.options.intents = new IntentsBitField([GatewayIntentBits.Guilds, GatewayIntentBits.GuildMembers]);
+    else console.warn('Server Members Intent is off: new members will not be welcomed automatically.');
+  } catch (err) {
+    console.error('intent check:', err.message);
+  }
+  await client.login(process.env.DISCORD_TOKEN);
+}
+
+start();
