@@ -204,7 +204,7 @@ function welcomeMessage(guild, userId, saved) {
   const title = saved.text.replaceAll('`', "'");
   const padding = ' '.repeat(Math.max(0, Math.floor((32 - title.length) / 2)));
   const lines = [
-    `• You <@${userId}>!`,
+    `• You <@${userId}>`,
     ...WELCOME_LINES.filter(([name]) => saved.channels?.[name])
       .map(([name, label]) => `• ${label} <#${saved.channels[name]}>`),
   ];
@@ -212,7 +212,7 @@ function welcomeMessage(guild, userId, saved) {
     .setColor(0x14305c)
     .setDescription(`>>> \`\`\`\n${padding}${title}\n\`\`\`\n**${lines.join('\n')}**`)
     .setImage(saved.image);
-  return { content: `<@${userId}>!`, embeds: [embed], allowedMentions: { users: [userId] } };
+  return { content: `<@${userId}>`, embeds: [embed], allowedMentions: { users: [userId] } };
 }
 
 async function setupWelcome(interaction) {
