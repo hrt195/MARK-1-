@@ -8,20 +8,26 @@ const path = require('path');
 
 const client = new Client({ intents: [GatewayIntentBits.Guilds] });
 
-// Warnings are saved to a file so they survive restarts.
-const WARNS_FILE = path.join(__dirname, 'warns.json');
-let warns = {};
-try {
-  warns = JSON.parse(fs.readFileSync(WARNS_FILE, 'utf8'));
-} catch (err) {
-  // Stop on a damaged file instead of overwriting it with an empty one.
-  if (err.code !== 'ENOENT') throw err;
+// Warnings and welcome settings are saved to files so they survive restarts.
+function loadJson(file) {
+  try {
+    return JSON.parse(fs.readFileSync(file, 'utf8'));
+  } catch (err) {
+    // Stop on a damaged file instead of overwriting it with an empty one.
+    if (err.code !== 'ENOENT') throw err;
+    return {};
+  }
 }
 
-function saveWarns() {
-  fs.writeFileSync(`${WARNS_FILE}.tmp`, JSON.stringify(warns, null, 2));
-  fs.renameSync(`${WARNS_FILE}.tmp`, WARNS_FILE);
+function saveJson(file, data) {
+  fs.writeFileSync(`${file}.tmp`, JSON.stringify(data, null, 2));
+  fs.renameSync(`${file}.tmp`, file);
 }
+
+const WARNS_FILE = path.join(__dirname, 'warns.json');
+const WELCOME_FILE = path.join(__dirname, 'welcome.json');
+const warns = loadJson(WARNS_FILE);
+const welcomes = loadJson(WELCOME_FILE);
 
 function command(name, description, permission, userDescription) {
   return new SlashCommandBuilder()
@@ -61,6 +67,18 @@ const commands = [
     .addChannelOption(o => o.setName('channel').setDescription('Channel for the panel').setRequired(true)
       .addChannelTypes(ChannelType.GuildText, ChannelType.GuildAnnouncement))
     .addRoleOption(o => o.setName('staff').setDescription('Role that can see and answer tickets')),
+  new SlashCommandBuilder()
+    .setName('welcome-setup')
+    .setDescription('Save the welcome message')
+    .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild)
+    .addStringOption(o => o.setName('text').setDescription('Welcome text (use \\n for a new line)').setRequired(true).setMaxLength(2000))
+    .addStringOption(o => o.setName('image').setDescription('Direct image or GIF link').setRequired(true)),
+  new SlashCommandBuilder()
+    .setName('welcome')
+    .setDescription('Send the saved welcome message')
+    .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild)
+    .addChannelOption(o => o.setName('channel').setDescription('Channel to send it to').setRequired(true)
+      .addChannelTypes(ChannelType.GuildText, ChannelType.GuildAnnouncement)),
 ];
 
 async function register(guild) {
@@ -162,6 +180,38 @@ async function sendPanel(interaction) {
   await interaction.editReply(`Ticket panel sent to <#${channel.id}> ✅`);
 }
 
+async function setupWelcome(interaction) {
+  if (!interaction.memberPermissions.has(PermissionFlagsBits.ManageGuild))
+    return interaction.editReply("You don't have permission to use this command.");
+
+  const text = interaction.options.getString('text', true).replaceAll('\\n', '\n');
+  const image = interaction.options.getString('image', true).trim();
+  if (!isImageLink(image))
+    return interaction.editReply('That is not a direct image link. It has to end with .gif, .png, .jpg or .webp (before any "?").');
+
+  welcomes[interaction.guild.id] = { text, image };
+  saveJson(WELCOME_FILE, welcomes);
+  await interaction.editReply('Welcome message saved ✅ Use /welcome to send it.');
+}
+
+async function sendWelcome(interaction) {
+  if (!interaction.memberPermissions.has(PermissionFlagsBits.ManageGuild))
+    return interaction.editReply("You don't have permission to use this command.");
+
+  const saved = welcomes[interaction.guild.id];
+  if (!saved) return interaction.editReply('Set the message first with /welcome-setup.');
+
+  const channel = interaction.options.getChannel('channel', true);
+  const embed = new EmbedBuilder().setColor(0x57f287).setDescription(saved.text).setImage(saved.image);
+  try {
+    await sendWebhook(channel, { embeds: [embed], allowedMentions: { parse: [] } }, interaction.guild);
+  } catch (err) {
+    console.error('welcome:', err.message);
+    return interaction.editReply('I could not send it. Give me View Channel and Manage Webhooks in that channel.');
+  }
+  await interaction.editReply(`Welcome message sent to <#${channel.id}> ✅`);
+}
+
 const opening = new Set(); // stops a double click from creating two tickets
 
 async function openTicket(interaction, staffId) {
@@ -243,13 +293,16 @@ client.on(Events.InteractionCreate, async interaction => {
 });
 
 client.on(Events.InteractionCreate, async interaction => {
-  if (!interaction.isChatInputCommand() || interaction.commandName !== 'ticket' && !Object.hasOwn(PERMISSIONS, interaction.commandName)) return;
+  if (!interaction.isChatInputCommand() || !['ticket', 'welcome-setup', 'welcome'].includes(interaction.commandName) &&
+      !Object.hasOwn(PERMISSIONS, interaction.commandName)) return;
   if (!interaction.inCachedGuild()) return;
 
   try {
     await interaction.deferReply({ flags: MessageFlags.Ephemeral });
     const { commandName: name, guild, member: moderator } = interaction;
     if (name === 'ticket') return await sendPanel(interaction);
+    if (name === 'welcome-setup') return await setupWelcome(interaction);
+    if (name === 'welcome') return await sendWelcome(interaction);
     const user = interaction.options.getUser('user', true);
     const reason = interaction.options.getString('reason') ?? 'No reason provided';
     const auditReason = `${interaction.user.tag}: ${reason}`;
@@ -313,7 +366,7 @@ client.on(Events.InteractionCreate, async interaction => {
     if (name === 'warn') {
       const updated = [...(warns[key] ?? []), { reason, moderator: moderator.id, time: Math.floor(Date.now() / 1000) }];
       warns[key] = updated;
-      saveWarns();
+      saveJson(WARNS_FILE, warns);
       return announce(interaction, {
         color: 0xfee75c, title: '⚠️ Member Warned', user,
         fields: [reasonField, { name: 'Total warnings', value: String(updated.length) }], done: 'Warned ✅',
@@ -323,7 +376,7 @@ client.on(Events.InteractionCreate, async interaction => {
     const count = warns[key]?.length ?? 0;
     if (!count) return interaction.editReply('This member has no warnings.');
     delete warns[key];
-    saveWarns();
+    saveJson(WARNS_FILE, warns);
     return announce(interaction, {
       color: 0x57f287, title: '🧹 Warnings Cleared', user,
       fields: [{ name: 'Removed', value: String(count) }], done: 'Warnings cleared ✅',
