@@ -7,21 +7,21 @@ const client = new Client({ intents: [GatewayIntentBits.Guilds] });
 
 const banCommand = new SlashCommandBuilder()
   .setName('ban')
-  .setDescription('حظر عضو من السيرفر')
-  .addUserOption(o => o.setName('user').setDescription('العضو').setRequired(true))
-  .addStringOption(o => o.setName('reason').setDescription('السبب').setMaxLength(400))
+  .setDescription('Ban a member from the server')
+  .addUserOption(o => o.setName('user').setDescription('Member to ban').setRequired(true))
+  .addStringOption(o => o.setName('reason').setDescription('Reason').setMaxLength(400))
   .setDefaultMemberPermissions(PermissionFlagsBits.BanMembers);
 
 async function register(guild) {
   try {
     await guild.commands.set([banCommand.toJSON()]);
   } catch (err) {
-    console.error(`تعذر تسجيل الأوامر في ${guild.name}:`, err.message);
+    console.error(`Failed to register commands in ${guild.name}:`, err.message);
   }
 }
 
 client.once(Events.ClientReady, async () => {
-  console.log(`شغال: ${client.user.tag}`);
+  console.log(`Online: ${client.user.tag}`);
   for (const guild of client.guilds.cache.values()) await register(guild);
 });
 client.on(Events.GuildCreate, register);
@@ -48,32 +48,32 @@ client.on(Events.InteractionCreate, async interaction => {
     await interaction.deferReply({ flags: MessageFlags.Ephemeral });
     const { guild, member: moderator } = interaction;
     const user = interaction.options.getUser('user', true);
-    const reason = interaction.options.getString('reason') ?? 'بدون سبب';
+    const reason = interaction.options.getString('reason') ?? 'No reason provided';
 
     if (!interaction.memberPermissions.has(PermissionFlagsBits.BanMembers))
-      return interaction.editReply('ما عندك صلاحية الحظر.');
+      return interaction.editReply("You don't have permission to ban members.");
     if (user.id === moderator.id || user.id === client.user.id || user.id === guild.ownerId)
-      return interaction.editReply('ما يصير تحظر هذا العضو.');
+      return interaction.editReply('You cannot ban this member.');
 
     const target = await guild.members.fetch(user.id).catch(() => null);
     if (target) {
       if (moderator.id !== guild.ownerId &&
           moderator.roles.highest.comparePositionTo(target.roles.highest) <= 0)
-        return interaction.editReply('رتبة العضو أعلى من رتبتك أو تساويها.');
+        return interaction.editReply("This member's role is higher than or equal to yours.");
       if (!target.bannable)
-        return interaction.editReply('ما أگدر أحظره. ارفع رتبة البوت وانطيه صلاحية Ban Members.');
+        return interaction.editReply("I can't ban this member. Move my role higher and give me the Ban Members permission.");
     }
 
     await guild.members.ban(user.id, { reason: `${interaction.user.tag}: ${reason}` });
 
     const embed = new EmbedBuilder()
       .setColor(0xed4245)
-      .setTitle('🔨 تم الحظر')
+      .setTitle('🔨 Member Banned')
       .setThumbnail(user.displayAvatarURL())
       .addFields(
-        { name: 'العضو', value: `<@${user.id}> (${user.tag})` },
-        { name: 'بواسطة', value: `<@${moderator.id}>` },
-        { name: 'السبب', value: reason },
+        { name: 'Member', value: `<@${user.id}> (${user.tag})` },
+        { name: 'Banned by', value: `<@${moderator.id}>` },
+        { name: 'Reason', value: reason },
       )
       .setTimestamp();
 
@@ -81,17 +81,17 @@ client.on(Events.InteractionCreate, async interaction => {
       await sendWebhook(interaction.channel, { embeds: [embed], allowedMentions: { parse: [] } });
     } catch (err) {
       console.error('webhook:', err.message);
-      return interaction.editReply('انحظر العضو، بس ما گدرت أدز الويب هوك. انطي البوت صلاحية Manage Webhooks.');
+      return interaction.editReply('The member was banned, but I could not send the webhook. Give me the Manage Webhooks permission.');
     }
-    await interaction.editReply('تم الحظر ✅');
+    await interaction.editReply('Banned ✅');
   } catch (err) {
     console.error(err);
-    if (interaction.deferred) await interaction.editReply('صار خطأ وما تم الأمر.').catch(() => {});
+    if (interaction.deferred) await interaction.editReply('Something went wrong. The command failed.').catch(() => {});
   }
 });
 
 if (!process.env.DISCORD_TOKEN) {
-  console.error('حط DISCORD_TOKEN بمتغيرات الاستضافة.');
+  console.error('Set DISCORD_TOKEN in your hosting environment variables.');
   process.exit(1);
 }
 client.login(process.env.DISCORD_TOKEN);
