@@ -100,8 +100,6 @@ const commands = [
       .addChannelTypes(ChannelType.GuildText, ChannelType.GuildAnnouncement)),
 ];
 
-commands.push(...require('./blacklist')({ client, loadJson, saveJson, sendWebhook, button }).commands);
-
 async function register(guild) {
   try {
     await guild.commands.set(commands.map(c => c.toJSON()));
@@ -166,6 +164,8 @@ async function announce(interaction, { color, title, user, fields = [], done }) 
 
 const button = (id, label, emoji, style) => new ActionRowBuilder().addComponents(
   new ButtonBuilder().setCustomId(id).setLabel(label).setEmoji(emoji).setStyle(style));
+
+commands.push(...require('./blacklist')({ client, loadJson, saveJson, sendWebhook, button }).commands);
 
 function isImageLink(link) {
   try {
