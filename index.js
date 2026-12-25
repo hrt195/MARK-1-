@@ -1,3 +1,4 @@
+require('dotenv').config();
 const {
   Client, Events, GatewayIntentBits, SlashCommandBuilder,
   PermissionFlagsBits, MessageFlags, EmbedBuilder,
@@ -7,7 +8,7 @@ const {
 const fs = require('fs');
 const path = require('path');
 
-// None of these need to be switched on in the Developer Portal.
+// None of these need to be switched on in the Developer Portal (the extra ones are added in start()).
 const INTENTS = [
   GatewayIntentBits.Guilds, GatewayIntentBits.GuildModeration, GatewayIntentBits.GuildMessages,
   GatewayIntentBits.GuildVoiceStates, GatewayIntentBits.GuildInvites,
@@ -173,6 +174,7 @@ const button = (id, label, emoji, style) => new ActionRowBuilder().addComponents
 
 commands.push(...require('./blacklist')({ client, loadJson, saveJson, sendWebhook, button }).commands);
 commands.push(...require('./logs')({ client, loadJson, saveJson, sendWebhook }).commands);
+commands.push(...require('./hunter')({ client, loadJson, saveJson }).commands);
 
 function isImageLink(link) {
   try {
