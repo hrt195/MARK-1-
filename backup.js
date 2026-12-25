@@ -212,7 +212,6 @@ async function restoreServer(guild, data) {
   // Roles: match by ID, then by name, otherwise create.
   const roleIds = new Map();
   const used = new Set();
-  const rolePositions = [];
   for (const r of data.roles) {
     let role = r.everyone ? guild.roles.everyone
       : guild.roles.cache.get(r.id)
@@ -231,12 +230,21 @@ async function restoreServer(guild, data) {
       await attempt(errors, `icon of role ${r.name}`, () =>
         role.edit(r.icon ? { icon: buffer(r.icon) } : { unicodeEmoji: r.unicodeEmoji }));
     }
-    if (!r.everyone && role.editable) rolePositions.push(role.id);
   }
-  // Same order as the backup, below the bot's own role.
-  const top = me.roles.highest.position;
-  await attempt(errors, 'role order', () => guild.roles.setPositions(
-    rolePositions.slice(-(top - 1)).map((id, i) => ({ role: id, position: i + 1 }))));
+  // Same order as the backup. Bot and booster roles can't be edited but can be moved.
+  // Discord only lets the bot move roles that are below its own highest role.
+  await guild.roles.fetch();
+  const top = (await guild.members.fetchMe()).roles.highest;
+  const movable = [];
+  const above = [];
+  for (const r of data.roles) { // saved from bottom to top
+    const role = !r.everyone && guild.roles.cache.get(roleIds.get(r.id) ?? r.id);
+    if (!role || role.id === top.id) continue;
+    (role.position < top.position ? movable : above).push(role);
+  }
+  if (above.length) errors.push(`role order: move my role to the top, I can't move ${above.map(r => r.name).join(', ')}`);
+  if (movable.length) await attempt(errors, 'role order', () => guild.roles.setPositions(
+    movable.map((role, i) => ({ role: role.id, position: i + 1 }))));
 
   const community = guild.features.includes('COMMUNITY');
   const channelIds = new Map();
