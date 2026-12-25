@@ -100,6 +100,8 @@ const commands = [
       .addChannelTypes(ChannelType.GuildText, ChannelType.GuildAnnouncement)),
 ];
 
+commands.push(...require('./blacklist')({ client, loadJson, saveJson, sendWebhook, button }).commands);
+
 async function register(guild) {
   try {
     await guild.commands.set(commands.map(c => c.toJSON()));
@@ -281,10 +283,10 @@ client.on(Events.GuildMemberAdd, async member => {
 
 const opening = new Set(); // stops a double click from creating two tickets
 
-async function openTicket(interaction, staffId) {
+async function openTicket(interaction, staffId, kind = 'ticket') {
   const { guild, user } = interaction;
-  const topic = `ticket:${user.id}`;
-  const key = `${guild.id}:${user.id}`;
+  const topic = `${kind}:${user.id}`;
+  const key = `${guild.id}:${topic}`;
   if (opening.has(key)) return interaction.editReply('Your ticket is being created.');
   opening.add(key);
   try {
@@ -299,7 +301,7 @@ async function openTicket(interaction, staffId) {
     let channel;
     try {
       channel = await guild.channels.create({
-        name: `ticket-${user.username}`,
+        name: `${kind}-${user.username}`,
         type: ChannelType.GuildText,
         parent: interaction.channel.parentId,
         topic,
@@ -334,8 +336,8 @@ async function openTicket(interaction, staffId) {
 
 async function closeTicket(interaction, staffId) {
   const { channel, user, member } = interaction;
-  if (!channel.topic?.startsWith('ticket:')) return interaction.editReply('This is not a ticket channel.');
-  const allowed = channel.topic === `ticket:${user.id}`
+  if (!/^(ticket|appeal):/.test(channel.topic ?? '')) return interaction.editReply('This is not a ticket channel.');
+  const allowed = channel.topic.endsWith(`:${user.id}`)
     || interaction.memberPermissions.has(PermissionFlagsBits.ManageChannels)
     || (staffId && member.roles.cache.has(staffId));
   if (!allowed) return interaction.editReply("You can't close this ticket.");
@@ -347,7 +349,8 @@ async function closeTicket(interaction, staffId) {
 client.on(Events.InteractionCreate, async interaction => {
   if (!interaction.isButton() || !interaction.inCachedGuild()) return;
   const [action, staffId] = interaction.customId.split(':');
-  const run = { ticket_open: openTicket, ticket_close: closeTicket }[action];
+  const openAppeal = (i, staff) => openTicket(i, staff, 'appeal');
+  const run = { ticket_open: openTicket, appeal_open: openAppeal, ticket_close: closeTicket }[action];
   if (!run) return;
 
   try {

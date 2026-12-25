@@ -6,3 +6,5 @@ welcome.json
 welcome.json.tmp
 backups/
 trusted.json
+blacklist.json
+blacklist.json.tmp
