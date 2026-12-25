@@ -6,12 +6,8 @@ const {
 } = require('discord.js');
 const fs = require('fs');
 const path = require('path');
-const backup = require('./backup');
-const protect = require('./protect');
 
-// GuildModeration and GuildMessages are needed for the anti-nuke protection.
-const BASE_INTENTS = [GatewayIntentBits.Guilds, GatewayIntentBits.GuildModeration, GatewayIntentBits.GuildMessages];
-const client = new Client({ intents: BASE_INTENTS });
+const client = new Client({ intents: [GatewayIntentBits.Guilds] });
 
 // Warnings and welcome settings are saved to files so they survive restarts.
 function loadJson(file) {
@@ -102,8 +98,6 @@ const commands = [
     .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild)
     .addChannelOption(o => o.setName('channel').setDescription('Channel to send it to').setRequired(true)
       .addChannelTypes(ChannelType.GuildText, ChannelType.GuildAnnouncement)),
-  ...backup.commands,
-  ...protect.commands,
 ];
 
 async function register(guild) {
@@ -461,33 +455,18 @@ client.on(Events.InteractionCreate, async interaction => {
   }
 });
 
-protect.setup(client);
-backup.setup(client, {
-  // Point the welcome settings at the recreated channels.
-  onRestored(guildId, channelIds) {
-    const saved = welcomes[guildId];
-    if (!saved) return;
-    saved.channelId = channelIds.get(saved.channelId) ?? saved.channelId;
-    for (const [name, id] of Object.entries(saved.channels ?? {})) saved.channels[name] = channelIds.get(id) ?? id;
-    saveJson(WELCOME_FILE, welcomes);
-  },
-});
-
 if (!process.env.DISCORD_TOKEN) {
   console.error('Set DISCORD_TOKEN in your hosting environment variables.');
   process.exit(1);
 }
-// Asking for a privileged intent while it is off in the Developer Portal would
+// Asking for the members intent while it is off in the Developer Portal would
 // stop the whole bot from logging in, so check first.
 async function start() {
   try {
     const app = await new REST().setToken(process.env.DISCORD_TOKEN).get(Routes.currentApplication());
-    const intents = [...BASE_INTENTS];
-    if (app.flags & ((1 << 14) | (1 << 15))) intents.push(GatewayIntentBits.GuildMembers);
-    else console.warn('Server Members Intent is off: no auto welcome, and member roles are not backed up.');
-    if (app.flags & ((1 << 18) | (1 << 19))) intents.push(GatewayIntentBits.MessageContent);
-    else console.warn('Message Content Intent is off: message text is not backed up and typed /nuke is not seen.');
-    client.options.intents = new IntentsBitField(intents);
+    if (app.flags & ((1 << 14) | (1 << 15)))
+      client.options.intents = new IntentsBitField([GatewayIntentBits.Guilds, GatewayIntentBits.GuildMembers]);
+    else console.warn('Server Members Intent is off: new members will not be welcomed automatically.');
   } catch (err) {
     console.error('intent check:', err.message);
   }
