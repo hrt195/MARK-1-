@@ -2,12 +2,18 @@ const {
   Client, Events, GatewayIntentBits, SlashCommandBuilder,
   PermissionFlagsBits, MessageFlags, EmbedBuilder,
   ActionRowBuilder, ButtonBuilder, ButtonStyle, ChannelType,
-  IntentsBitField, REST, Routes,
+  IntentsBitField, REST, Routes, Partials,
 } = require('discord.js');
 const fs = require('fs');
 const path = require('path');
 
-const client = new Client({ intents: [GatewayIntentBits.Guilds] });
+// None of these need to be switched on in the Developer Portal.
+const INTENTS = [
+  GatewayIntentBits.Guilds, GatewayIntentBits.GuildModeration, GatewayIntentBits.GuildMessages,
+  GatewayIntentBits.GuildVoiceStates, GatewayIntentBits.GuildInvites,
+];
+// Partials let deleted messages and leaving members be logged even if sent before a restart.
+const client = new Client({ intents: INTENTS, partials: [Partials.Message, Partials.Channel, Partials.GuildMember] });
 
 // Warnings and welcome settings are saved to files so they survive restarts.
 function loadJson(file) {
@@ -166,6 +172,7 @@ const button = (id, label, emoji, style) => new ActionRowBuilder().addComponents
   new ButtonBuilder().setCustomId(id).setLabel(label).setEmoji(emoji).setStyle(style));
 
 commands.push(...require('./blacklist')({ client, loadJson, saveJson, sendWebhook, button }).commands);
+commands.push(...require('./logs')({ client, loadJson, saveJson, sendWebhook }).commands);
 
 function isImageLink(link) {
   try {
@@ -467,9 +474,12 @@ if (!process.env.DISCORD_TOKEN) {
 async function start() {
   try {
     const app = await new REST().setToken(process.env.DISCORD_TOKEN).get(Routes.currentApplication());
-    if (app.flags & ((1 << 14) | (1 << 15)))
-      client.options.intents = new IntentsBitField([GatewayIntentBits.Guilds, GatewayIntentBits.GuildMembers]);
-    else console.warn('Server Members Intent is off: new members will not be welcomed automatically.');
+    const intents = [...INTENTS];
+    if (app.flags & ((1 << 14) | (1 << 15))) intents.push(GatewayIntentBits.GuildMembers);
+    else console.warn('Server Members Intent is off: joins and leaves will not be welcomed or logged.');
+    if (app.flags & ((1 << 18) | (1 << 19))) intents.push(GatewayIntentBits.MessageContent);
+    else console.warn('Message Content Intent is off: logs will not show message text.');
+    client.options.intents = new IntentsBitField(intents);
   } catch (err) {
     console.error('intent check:', err.message);
   }
