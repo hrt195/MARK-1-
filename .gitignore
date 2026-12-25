@@ -8,3 +8,5 @@ backups/
 trusted.json
 blacklist.json
 blacklist.json.tmp
+logs.json
+logs.json.tmp
