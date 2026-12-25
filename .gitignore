@@ -4,3 +4,5 @@ warns.json
 warns.json.tmp
 welcome.json
 welcome.json.tmp
+backups/
+trusted.json
