@@ -174,6 +174,7 @@ const button = (id, label, emoji, style) => new ActionRowBuilder().addComponents
 
 commands.push(...require('./blacklist')({ client, loadJson, saveJson, sendWebhook, button }).commands);
 commands.push(...require('./logs')({ client, loadJson, saveJson, sendWebhook }).commands);
+commands.push(...require('./leaves')({ client, loadJson, saveJson, sendWebhook }).commands);
 commands.push(...require('./hunter')({ client, loadJson, saveJson }).commands);
 
 function isImageLink(link) {

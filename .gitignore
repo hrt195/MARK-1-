@@ -9,6 +9,8 @@ trusted.json
 blacklist.json
 blacklist.json.tmp
 logs.json
+leaves.json
+leaves.json.tmp
 logs.json.tmp
 hunter/data/
 data.json
