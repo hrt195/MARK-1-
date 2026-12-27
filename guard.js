@@ -10,6 +10,8 @@ const DANGEROUS = [P.Administrator, P.ManageGuild, P.ManageRoles, P.ManageChanne
 const INVITE_OR_LINK = /(https?:\/\/|discord\.gg\/|discord(app)?\.com\/invite\/)\S+/i;
 const TOGGLES = ['antinuke', 'antiraid', 'antispam', 'antilink', 'antibot', 'antiwebhook', 'antimention'];
 const OWNER_ONLY = ['antinuke', 'antibot', 'antiwebhook', 'whitelist', 'restore'];
+// Treated like the server owner by the protection commands.
+const BOT_OWNER = 'bommy.77';
 const NUKE_ACTIONS = [AuditLogEvent.ChannelDelete, AuditLogEvent.ChannelCreate, AuditLogEvent.RoleDelete,
   AuditLogEvent.RoleCreate, AuditLogEvent.MemberBanAdd, AuditLogEvent.MemberKick];
 
@@ -20,7 +22,8 @@ module.exports = function guard({ client, loadJson, saveJson }) {
   const data = loadJson(FILE);
   const save = () => saveJson(FILE, data);
   const conf = id => (data[id] ??= { on: {}, white: [], words: [], locked: {} });
-  const trusted = (guild, id) => id === guild.ownerId || id === client.user.id || conf(guild.id).white.includes(id);
+  const trusted = async (guild, id) => id === guild.ownerId || id === client.user.id || conf(guild.id).white.includes(id) ||
+    (await client.users.fetch(id)).username === BOT_OWNER;
   const on = (event, fn) => client.on(event, (...a) => Promise.resolve(fn(...a)).catch(e => console.error('guard:', e.message)));
 
   // Counts hits per key inside a time window.
@@ -134,7 +137,7 @@ module.exports = function guard({ client, loadJson, saveJson }) {
   async function run(i) {
     const { commandName: name, guild, options: o } = i;
     const c = conf(guild.id);
-    if (OWNER_ONLY.includes(name) && i.user.id !== guild.ownerId) return 'Only the server owner can use this.';
+    if (OWNER_ONLY.includes(name) && i.user.id !== guild.ownerId && i.user.username !== BOT_OWNER) return 'Only the server owner can use this.';
     if (TOGGLES.includes(name)) {
       c.on[name] = o.getString('state') === 'on';
       save();
@@ -188,7 +191,7 @@ module.exports = function guard({ client, loadJson, saveJson }) {
   on(Events.GuildAuditLogEntryCreate, async (entry, guild) => {
     const c = conf(guild.id);
     const id = entry.executorId;
-    if (!id || trusted(guild, id)) return;
+    if (!id || await trusted(guild, id)) return;
     if (entry.action === AuditLogEvent.WebhookCreate && c.on.antiwebhook)
       await (await client.fetchWebhook(entry.targetId)).delete('anti-webhook');
     if (!c.on.antinuke || !NUKE_ACTIONS.includes(entry.action) || count(`nuke:${guild.id}:${id}`, 10_000) < 3) return;
@@ -205,7 +208,7 @@ module.exports = function guard({ client, loadJson, saveJson }) {
       if (!c.on.antibot) return;
       const logs = await guild.fetchAuditLogs({ type: AuditLogEvent.BotAdd, limit: 5 });
       const adder = logs.entries.find(e => e.targetId === user.id)?.executorId;
-      if (!adder || !trusted(guild, adder)) await member.kick('anti-bot');
+      if (!adder || !(await trusted(guild, adder))) await member.kick('anti-bot');
       return;
     }
     if (c.age && Date.now() - user.createdTimestamp < c.age * 86_400_000) return member.kick('account too new');
@@ -215,7 +218,7 @@ module.exports = function guard({ client, loadJson, saveJson }) {
   // ---- messages ----
   on(Events.MessageCreate, async message => {
     const { guild, member, author } = message;
-    if (!guild || !member || author.bot || trusted(guild, author.id) || member.permissions.has(P.ManageMessages)) return;
+    if (!guild || !member || author.bot || member.permissions.has(P.ManageMessages) || await trusted(guild, author.id)) return;
     const c = conf(guild.id);
     const text = message.content.toLowerCase();
     const punish = async minutes => {
