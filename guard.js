@@ -1,7 +1,7 @@
-// Protection: anti-nuke/raid/spam/link/bot/webhook/mention, filters, verify, locks, backup.
+// Protection: anti-nuke/raid/spam/link/bot/webhook/mention, filters, locks, backup.
 const {
   Events, AuditLogEvent, SlashCommandBuilder, PermissionFlagsBits: P, ChannelType,
-  EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle, MessageFlags,
+  EmbedBuilder, MessageFlags,
 } = require('discord.js');
 const path = require('path');
 
@@ -14,11 +14,7 @@ const NUKE_ACTIONS = [AuditLogEvent.ChannelDelete, AuditLogEvent.ChannelCreate, 
   AuditLogEvent.RoleCreate, AuditLogEvent.MemberBanAdd, AuditLogEvent.MemberKick];
 
 const isDangerous = role => DANGEROUS.some(p => role.permissions.has(p, false));
-// A role the invoker and the bot are both allowed to hand out.
-const canGive = (i, role) => !role.managed && role.id !== i.guild.id && role.editable &&
-  (i.user.id === i.guild.ownerId || i.member.roles.highest.comparePositionTo(role) > 0);
-
-module.exports = function guard({ client, loadJson, saveJson, sendWebhook }) {
+module.exports = function guard({ client, loadJson, saveJson }) {
   const FILE = path.join(__dirname, 'guard.json');
   const BACKUPS = path.join(__dirname, 'backups.json');
   const data = loadJson(FILE);
@@ -51,9 +47,6 @@ module.exports = function guard({ client, loadJson, saveJson, sendWebhook }) {
       .addStringOption(o => o.setName('word').setDescription('Word').setMaxLength(50)),
     make('account-age', 'Kick accounts younger than this many days (0 = off)')
       .addIntegerOption(o => o.setName('days').setDescription('Days').setRequired(true).setMinValue(0).setMaxValue(365)),
-    make('verify', 'Post a verification button')
-      .addChannelOption(o => o.setName('channel').setDescription('Channel').setRequired(true).addChannelTypes(ChannelType.GuildText))
-      .addRoleOption(o => o.setName('role').setDescription('Role given after verifying').setRequired(true)),
     make('dangerous-perms', 'Report roles and bots with dangerous permissions'),
     make('lock', 'Lock this channel', P.ManageChannels),
     make('unlock', 'Unlock this channel', P.ManageChannels),
@@ -163,18 +156,6 @@ module.exports = function guard({ client, loadJson, saveJson, sendWebhook }) {
       save();
       return c.age ? `Accounts younger than ${c.age} days will be kicked ✅` : 'Account age check is off.';
     }
-    if (name === 'verify') {
-      const role = o.getRole('role');
-      if (!canGive(i, role) || isDangerous(role)) return 'That role cannot be given out (too high, or it has staff permissions).';
-      await sendWebhook(o.getChannel('channel'), {
-        content: 'Press the button to verify ✅',
-        components: [new ActionRowBuilder().addComponents(new ButtonBuilder()
-          .setCustomId(`x_verify:${role.id}`).setLabel('Verify').setStyle(ButtonStyle.Success))],
-      }, guild);
-      c.verifyRole = role.id;
-      save();
-      return 'Verification panel sent ✅';
-    }
     if (name === 'dangerous-perms') {
       const roles = [...(await guild.roles.fetch()).values()].filter(isDangerous).sort((a, b) => b.position - a.position);
       const text = roles.map(r => `<@&${r.id}>${r.managed ? ' (bot)' : ''}: ${r.permissions.has(P.Administrator) ? 'Administrator' : r.permissions.toArray().filter(p => DANGEROUS.includes(P[p])).join(', ')}`).join('\n');
@@ -190,16 +171,9 @@ module.exports = function guard({ client, loadJson, saveJson, sendWebhook }) {
 
   const names = new Set(commands.map(c => c.name));
   client.on(Events.InteractionCreate, async i => {
-    const verify = i.isButton() && i.customId.startsWith('x_verify:');
-    if (!i.inCachedGuild() || !(verify || (i.isChatInputCommand() && names.has(i.commandName)))) return;
+    if (!i.inCachedGuild() || !i.isChatInputCommand() || !names.has(i.commandName)) return;
     try {
       await i.deferReply({ flags: MessageFlags.Ephemeral });
-      if (verify) {
-        const role = i.guild.roles.cache.get(i.customId.split(':')[1]);
-        if (!role || isDangerous(role)) return await i.editReply('This panel no longer works.');
-        await i.member.roles.add(role);
-        return await i.editReply('Verified ✅');
-      }
       if (!i.memberPermissions.has(commands.find(c => c.name === i.commandName).default_member_permissions
         ? BigInt(commands.find(c => c.name === i.commandName).default_member_permissions) : 0n))
         return await i.editReply("You don't have permission to use this command.");
