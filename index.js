@@ -176,6 +176,8 @@ commands.push(...require('./blacklist')({ client, loadJson, saveJson, sendWebhoo
 commands.push(...require('./logs')({ client, loadJson, saveJson, sendWebhook }).commands);
 commands.push(...require('./leaves')({ client, loadJson, saveJson, sendWebhook }).commands);
 commands.push(...require('./hunter')({ client, loadJson, saveJson }).commands);
+commands.push(...require('./guard')({ client, loadJson, saveJson, sendWebhook }).commands);
+commands.push(...require('./extra')({ client, loadJson, saveJson }).commands);
 
 function isImageLink(link) {
   try {
