@@ -14,3 +14,9 @@ leaves.json.tmp
 logs.json.tmp
 hunter/data/
 data.json
+guard.json
+guard.json.tmp
+extra.json
+extra.json.tmp
+backups.json
+backups.json.tmp
