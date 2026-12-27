@@ -178,6 +178,7 @@ commands.push(...require('./leaves')({ client, loadJson, saveJson, sendWebhook }
 commands.push(...require('./hunter')({ client, loadJson, saveJson }).commands);
 commands.push(...require('./guard')({ client, loadJson, saveJson }).commands);
 commands.push(...require('./extra')({ client, loadJson, saveJson }).commands);
+commands.push(...require('./copy')({ client }).commands);
 
 function isImageLink(link) {
   try {

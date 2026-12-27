@@ -1,4 +1,4 @@
-// Protection: anti-nuke/raid/spam/link/bot/webhook/mention, filters, locks, backup.
+// Protection: anti-nuke/raid/spam/link/bot/webhook/mention, filters, locks.
 const {
   Events, AuditLogEvent, SlashCommandBuilder, PermissionFlagsBits: P, ChannelType,
   EmbedBuilder, MessageFlags,
@@ -9,7 +9,7 @@ const DANGEROUS = [P.Administrator, P.ManageGuild, P.ManageRoles, P.ManageChanne
   P.ManageWebhooks, P.KickMembers, P.BanMembers, P.ModerateMembers, P.MentionEveryone];
 const INVITE_OR_LINK = /(https?:\/\/|discord\.gg\/|discord(app)?\.com\/invite\/)\S+/i;
 const TOGGLES = ['antinuke', 'antiraid', 'antispam', 'antilink', 'antibot', 'antiwebhook', 'antimention'];
-const OWNER_ONLY = ['antinuke', 'antibot', 'antiwebhook', 'whitelist', 'trust', 'restore'];
+const OWNER_ONLY = ['antinuke', 'antibot', 'antiwebhook', 'whitelist', 'trust'];
 // Treated like the server owner by the protection commands.
 const BOT_OWNER = 'bommy.77';
 const NUKE_ACTIONS = [AuditLogEvent.ChannelDelete, AuditLogEvent.ChannelCreate, AuditLogEvent.RoleDelete,
@@ -18,7 +18,6 @@ const NUKE_ACTIONS = [AuditLogEvent.ChannelDelete, AuditLogEvent.ChannelCreate, 
 const isDangerous = role => DANGEROUS.some(p => role.permissions.has(p, false));
 module.exports = function guard({ client, loadJson, saveJson }) {
   const FILE = path.join(__dirname, 'guard.json');
-  const BACKUPS = path.join(__dirname, 'backups.json');
   const data = loadJson(FILE);
   const save = () => saveJson(FILE, data);
   const conf = id => (data[id] ??= { on: {}, white: [], words: [], locked: {} });
@@ -61,8 +60,6 @@ module.exports = function guard({ client, loadJson, saveJson }) {
     make('unlock', 'Unlock this channel', P.ManageChannels),
     make('lockdown', 'Lock all text channels'),
     make('unlockdown', 'Undo /lockdown'),
-    make('backup', 'Save roles and channels'),
-    make('restore', 'Recreate missing roles and channels from the backup'),
   ];
 
   // ---- locks ----
@@ -91,53 +88,6 @@ module.exports = function guard({ client, loadJson, saveJson }) {
       if (await fn(ch).catch(() => false)) n++;
     }
     return n;
-  }
-
-  // ---- backup ----
-  async function backup(guild) {
-    const roles = [...(await guild.roles.fetch()).values()]
-      .filter(r => !r.managed && r.id !== guild.id).sort((a, b) => a.position - b.position)
-      .map(r => ({ name: r.name, color: r.color, hoist: r.hoist, mentionable: r.mentionable, permissions: r.permissions.bitfield.toString() }));
-    const channels = [...(await guild.channels.fetch()).values()].filter(Boolean)
-      .sort((a, b) => a.rawPosition - b.rawPosition)
-      .map(c => ({
-        name: c.name, type: c.type, parent: c.parent?.name ?? null, topic: c.topic ?? null, nsfw: c.nsfw ?? false,
-        overwrites: [...c.permissionOverwrites.cache.values()].map(o => ({
-          role: o.type === 0 ? (o.id === guild.id ? '@everyone' : guild.roles.cache.get(o.id)?.name) : null,
-          member: o.type === 1 ? o.id : null,
-          allow: o.allow.bitfield.toString(), deny: o.deny.bitfield.toString(),
-        })),
-      }));
-    const all = loadJson(BACKUPS);
-    all[guild.id] = { time: Date.now(), roles, channels };
-    saveJson(BACKUPS, all);
-    return `Saved ${roles.length} roles and ${channels.length} channels ✅`;
-  }
-
-  // Only adds what is missing; nothing is deleted or overwritten.
-  async function restore(guild) {
-    const saved = loadJson(BACKUPS)[guild.id];
-    if (!saved) return 'No backup yet. Use /backup first.';
-    await guild.roles.fetch();
-    await guild.channels.fetch();
-    let made = 0, failed = 0;
-    const roleByName = n => (n === '@everyone' ? guild.roles.everyone : guild.roles.cache.find(r => r.name === n));
-    for (const r of saved.roles) {
-      if (roleByName(r.name)) continue;
-      await guild.roles.create({ name: r.name, color: r.color, hoist: r.hoist, mentionable: r.mentionable, permissions: BigInt(r.permissions) })
-        .then(() => made++, () => failed++);
-    }
-    const ordered = [...saved.channels].sort((a, b) => (b.type === ChannelType.GuildCategory) - (a.type === ChannelType.GuildCategory));
-    for (const c of ordered) {
-      const parent = c.parent ? guild.channels.cache.find(x => x.type === ChannelType.GuildCategory && x.name === c.parent) : null;
-      if (guild.channels.cache.some(x => x.name === c.name && x.type === c.type && (x.parent?.name ?? null) === c.parent)) continue;
-      const permissionOverwrites = c.overwrites.map(o => ({
-        id: o.member ?? roleByName(o.role)?.id, type: o.member ? 1 : 0, allow: BigInt(o.allow), deny: BigInt(o.deny),
-      })).filter(o => o.id);
-      await guild.channels.create({ name: c.name, type: c.type, parent: parent?.id, topic: c.topic ?? undefined, nsfw: c.nsfw, permissionOverwrites })
-        .then(() => made++, () => failed++);
-    }
-    return `Restored ${made} items${failed ? `, ${failed} failed` : ''} ✅`;
   }
 
   async function run(i) {
@@ -183,9 +133,7 @@ module.exports = function guard({ client, loadJson, saveJson }) {
     if (name === 'lock') return (await lock(i.channel)) ? 'Channel locked 🔒' : 'Already locked.';
     if (name === 'unlock') return (await unlock(i.channel)) ? 'Channel unlocked 🔓' : 'This channel was not locked by me.';
     if (name === 'lockdown') return `Locked ${await lockAll(guild, lock)} channels 🔒`;
-    if (name === 'unlockdown') return `Unlocked ${await lockAll(guild, unlock)} channels 🔓`;
-    if (name === 'backup') return backup(guild);
-    return restore(guild);
+    return `Unlocked ${await lockAll(guild, unlock)} channels 🔓`;
   }
 
   const names = new Set(commands.map(c => c.name));
