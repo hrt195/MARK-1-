@@ -9,7 +9,7 @@ const DANGEROUS = [P.Administrator, P.ManageGuild, P.ManageRoles, P.ManageChanne
   P.ManageWebhooks, P.KickMembers, P.BanMembers, P.ModerateMembers, P.MentionEveryone];
 const INVITE_OR_LINK = /(https?:\/\/|discord\.gg\/|discord(app)?\.com\/invite\/)\S+/i;
 const TOGGLES = ['antinuke', 'antiraid', 'antispam', 'antilink', 'antibot', 'antiwebhook', 'antimention'];
-const OWNER_ONLY = ['antinuke', 'antibot', 'antiwebhook', 'whitelist', 'restore'];
+const OWNER_ONLY = ['antinuke', 'antibot', 'antiwebhook', 'whitelist', 'trust', 'restore'];
 // Treated like the server owner by the protection commands.
 const BOT_OWNER = 'bommy.77';
 const NUKE_ACTIONS = [AuditLogEvent.ChannelDelete, AuditLogEvent.ChannelCreate, AuditLogEvent.RoleDelete,
@@ -45,6 +45,12 @@ module.exports = function guard({ client, loadJson, saveJson }) {
     make('whitelist', 'People the protection ignores')
       .addStringOption(o => choice(o, 'action', ['add', 'remove', 'list']))
       .addUserOption(o => o.setName('user').setDescription('User')),
+    (() => {
+      const c = make('trust', 'Members the protection never touches')
+        .addStringOption(o => choice(o, 'action', ['add', 'remove', 'list']));
+      for (let n = 1; n <= 5; n++) c.addUserOption(o => o.setName(`user${n}`).setDescription('Member'));
+      return c;
+    })(),
     make('badwords', 'Banned words filter', P.ManageGuild)
       .addStringOption(o => choice(o, 'action', ['add', 'remove', 'list']))
       .addStringOption(o => o.setName('word').setDescription('Word').setMaxLength(50)),
@@ -153,6 +159,16 @@ module.exports = function guard({ client, loadJson, saveJson }) {
       if (action === 'add') c[key].push(value);
       save();
       return 'Done ✅';
+    }
+    if (name === 'trust') {
+      const action = o.getString('action');
+      if (action === 'list') return c.white.map(x => `<@${x}>`).join('، ').slice(0, 1900) || 'Empty.';
+      const ids = [1, 2, 3, 4, 5].map(n => o.getUser(`user${n}`)?.id).filter(Boolean);
+      if (!ids.length) return 'Choose at least one member.';
+      c.white = c.white.filter(x => !ids.includes(x));
+      if (action === 'add') c.white.push(...new Set(ids));
+      save();
+      return `${action === 'add' ? 'Trusted' : 'Removed'}: ${ids.map(x => `<@${x}>`).join(' ')} ✅`;
     }
     if (name === 'account-age') {
       c.age = o.getInteger('days');
