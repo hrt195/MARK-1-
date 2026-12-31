@@ -273,8 +273,11 @@ async function complete(messages, model, tools) {
 // Busy, rate limited or slow main model: switch to the lighter one for the rest of this message.
 const retryable = (e) => e.name === 'TimeoutError' || e.status === 429 || e.status >= 500;
 
+const RETRY_WAITS = [0, 5_000, 10_000]; // pause before each retry
+
 async function ask(ctx, text) {
-  let model = env('CHAT_MODEL', 'gemini-3.8-flash');
+  const main = env('CHAT_MODEL', 'gemini-3.8-flash');
+  let model = main;
   const backup = env('CHAT_FALLBACK_MODEL', 'gemini-3.5-flash-lite');
   const history = ctx.memory.messages.slice(-HISTORY_SENT).map((m) => ({ role: m.role, content: m.text }));
   while (history.length && history[0].role !== 'user') history.shift();
@@ -282,13 +285,17 @@ async function ask(ctx, text) {
 
   for (let step = 0; step < 8; step++) {
     let reply;
-    try {
-      reply = await complete(messages, model, toolsFor(ctx));
-    } catch (e) {
-      if (!retryable(e) || model === backup) throw e;
-      console.warn(`[jarvis] ${model} failed, using ${backup}:`, e.message);
-      model = backup;
-      reply = await complete(messages, model, toolsFor(ctx));
+    // Gemini is often busy for a few seconds: try both models, wait a little, try both again.
+    for (let attempt = 0; ; attempt++) {
+      try {
+        reply = await complete(messages, model, toolsFor(ctx));
+        break;
+      } catch (e) {
+        if (!retryable(e) || attempt === RETRY_WAITS.length) throw e;
+        console.warn(`[jarvis] ${model} failed (${e.status ?? e.name}), retrying`);
+        model = model === backup ? main : backup;
+        await new Promise((done) => setTimeout(done, RETRY_WAITS[attempt]));
+      }
     }
     messages.push(reply); // sent back unchanged: Gemini needs the thought signatures inside it
     if (!reply.tool_calls?.length) return String(reply.content ?? '').trim();
@@ -366,7 +373,7 @@ async function onMessage(client, msg) {
     }
   } catch (e) {
     console.error('[jarvis]', e);
-    await send(e.status === 429 ? 'The free limit is used up for now, try again later, sir' : `Something went wrong on my side (${e.status ?? e.name}), sir`).catch(() => {});
+    await send(e.status === 429 ? 'The free limit is used up for now, try again later, sir' : e.status === 503 ? 'Gemini is busy right now, try again in a few minutes, sir' : `Something went wrong on my side (${e.status ?? e.name}), sir`).catch(() => {});
   } finally {
     clearInterval(typing);
   }
